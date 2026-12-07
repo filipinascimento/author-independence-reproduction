@@ -1,0 +1,11 @@
+duckdb==1.5.6
+gender-guesser==0.4.0
+matplotlib==3.10.8
+numpy==2.3.3
+orjson==3.13.0
+pandas==2.3.3
+polars==1.38.1
+pyarrow==21.0.0
+scikit-learn==1.9.1
+threadpoolctl==3.7.0
+tqdm==4.67.1
