@@ -39,6 +39,10 @@ To refit the prediction models, replace `--prediction-metrics` and `--conditiona
 
 The command writes PDFs under `runs/study/figures` using the manuscript filenames and supplementary directory structure. It also saves prediction plots as SVGs. Find the tables used to draw the figures and the work-matching counts under `runs/study/metrics`.
 
+The main descriptive figures allow at most four years without publications between successive publication years. Independence starts at the first of two successive publication-active years with mean brain probability at least 0.50. Figure 2 follows each career for as long as it is observed. Figures 3 to 5 measure elapsed calendar years from the first publication and include starts through year 30. Persistence requires a score of at least 0.50 in half or more of the active years after the start of independence.
+
+Figure 4 groups authors by their average team size across papers published before independence. Points show bin means with approximate 95% confidence intervals. The citation panels rank authors by career citations within each field and entry cohort.
+
 ## Build the analysis from the OpenAlex snapshot
 
 Download the works and authors entities in gzip JSON Lines format. Use the dated study snapshot if you have it. [OpenAlex download instructions](https://help.openalex.org/tutorials/download-the-snapshot/)

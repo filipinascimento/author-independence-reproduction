@@ -9,6 +9,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
+from scipy.stats import gaussian_kde
 from sklearn.cluster import KMeans
 from tqdm.auto import tqdm
 
@@ -27,6 +28,12 @@ COLORS = dict(zip(
      "#416da9", "#d96c9a", "#bd584c", "#5782a1"],
     strict=True,
 ))
+MAIN_COLORS = dict(zip(
+    sum(GROUPS, []),
+    ["#333333", "#7b70b5", "#f1776e", "#00b5d9", "#fcbb45",
+     "#87b8e0", "#de8ca6", "#f96148", "#6395eb"],
+    strict=True,
+))
 SUFFIXES = (
     "", "_gender", "_citation", "_tta", "_fig3A_tta_domain_name",
     "_fig3B_tta_gender_clean", "_fig3C_tta_citation_group", "_fig3D_si_domain_name",
@@ -36,6 +43,7 @@ THRESHOLDS = [.10, .20, .30, .40, .50, .85, .90, .95]
 DURATIONS = [1, 2, 3]
 MAX_AGES = OBSERVATION_END - FIRST_COHORT + 1
 DESCRIPTIVE_GAP = 4
+DESCRIPTIVE_WINDOW = 30
 
 
 def save(fig, path: Path, synthetic: bool):
@@ -52,6 +60,14 @@ def first_onset(above: np.ndarray, duration: int, limit: int) -> np.ndarray:
     for offset in range(1, duration):
         confirmed &= above[:, offset:stop - duration + 1 + offset]
     return np.where(confirmed.any(axis=1), confirmed.argmax(axis=1) + 1, 0)
+
+
+def elapsed_onset(active, calendar_to_active):
+    """Find the first qualifying active-year pair and date its start in elapsed years."""
+    ever = first_onset(active >= .50, 2, MAX_AGES)
+    elapsed = (calendar_to_active == ever[:, None]).argmax(axis=1)
+    within_window = (ever > 0) & (elapsed <= DESCRIPTIVE_WINDOW)
+    return ever, np.where(within_window, elapsed, np.nan)
 
 
 def persistence(active: np.ndarray, active_onset: np.ndarray, threshold: float):
@@ -125,13 +141,13 @@ def make_matrices(annual: Path):
     return authors, active, calendar, calendar_to_active, teams
 
 
-def draw_lines(ax, stats, names, scale=1, bands=False):
+def draw_lines(ax, stats, names, scale=1, bands=False, colors=COLORS, linewidth=1):
     for name in names:
         mean, half_width, _ = stats[sum(GROUPS, []).index(name)]
-        ax.plot(COHORTS, scale * mean, color=COLORS[name], label=name, lw=1)
+        ax.plot(COHORTS, scale * mean, color=colors[name], label=name, lw=linewidth)
         if bands:
             ax.fill_between(COHORTS, scale * (mean - half_width), scale * (mean + half_width),
-                            color=COLORS[name], alpha=.14, lw=0)
+                            color=colors[name], alpha=.14, lw=0)
 
 
 def density(ax, values, window, color, label="", line=True):
@@ -212,15 +228,15 @@ def persist_cluster_results(trajectories, labels, centers, authors, output, metr
     save(fig, output / "figure 1.pdf", synthetic)
 
 
-def main_plots(authors, active, teams, output, metrics, synthetic):
+def main_plots(authors, active, calendar_to_active, teams, output, metrics, synthetic):
     mask = authors["max_gap_year"].to_numpy() <= DESCRIPTIVE_GAP
     selected = active[mask]
     year = authors["first_year"].to_numpy()[mask]
-    memberships = group_memberships(authors, mask)
+    gender_labels = pl.col("gender").replace({"mostly_male": "male", "mostly_female": "female"})
+    memberships = group_memberships(authors.with_columns(gender_labels), mask)
     indices = year - FIRST_COHORT
-    ever = first_onset(selected >= .50, 2, MAX_AGES)
-    onset = first_onset(selected >= .50, 2, 30)
-    time = np.where(onset > 0, onset, np.nan)
+    ever, time = elapsed_onset(selected, calendar_to_active[mask])
+    onset = np.where(np.isfinite(time), ever, 0)
     sustained = persistence(selected, onset, .50).astype(float)
     summaries = [summarize(values, indices, memberships)
                  for values in [(ever == 0).astype(float), time, sustained]]
@@ -232,63 +248,87 @@ def main_plots(authors, active, teams, output, metrics, synthetic):
     pl.DataFrame(entries, schema=["measure", "group", "first_year", "value", "ci_half_width", "n"],
                  orient="row").write_csv(metrics / "descriptive_summary.csv")
 
-    fig, axes = plt.subplots(1, 3, figsize=(11, 3.4), sharey=True, layout="constrained")
-    for ax, groups in zip(axes, GROUPS, strict=True):
-        draw_lines(ax, summaries[0], groups, 100)
-        ax.legend(frameon=False, fontsize=7)
-    fig.supylabel("Never independent (%)")
-    fig.supxlabel("Career starting year")
-    save(fig, output / "figure2.pdf", synthetic)
+    figure_cohort_trends("figure2.pdf", summaries[:1], (12, 4), output, synthetic)
+    figure_timing(year, time, output, synthetic)
+    figure_team_size(mask, year, memberships, onset, time, teams, output, synthetic)
+    figure_cohort_trends("figure5.pdf", summaries[1:], (12, 7.1), output, synthetic)
 
-    fig, axes = plt.subplots(1, 5, figsize=(11, 2.8), sharey=True, layout="constrained")
+
+def figure_timing(year, time, output, synthetic):
+    fig, axes = plt.subplots(1, 5, figsize=(17.5, 3.5), sharey=True, layout="constrained")
     for ax, cohort in zip(axes, PREDICTION_COHORTS, strict=True):
-        values = onset[(year == cohort) & (onset > 0)]
-        density(ax, values, 30, "#466b9b")
-        ax.set(title=str(cohort), xlim=(0, 30))
+        values = time[(year == cohort) & np.isfinite(time)]
+        ax.set(title=str(cohort), xlim=(0, DESCRIPTIVE_WINDOW + 5), xticks=[0, 10, 20, 30])
+        ax.title.set_fontsize(16)
+        ax.tick_params(labelsize=14)
         if len(values):
-            ax.text(.96, .95, f"Mean: {values.mean():.1f}", ha="right", va="top", transform=ax.transAxes)
-    fig.supylabel("Density")
-    fig.supxlabel("Time to independence (active years)")
+            mean = values.mean()
+            if np.ptp(values) > 0:
+                kde = gaussian_kde(values)
+                bandwidth = np.sqrt(kde.covariance[0, 0])
+                points = np.linspace(values.min() - 3 * bandwidth, values.max() + 3 * bandwidth, 200)
+                heights = kde(points)
+                ax.fill_between(points, 0, heights, color="#75add0", alpha=.37)
+                ax.plot(points, heights, color="#377aab", lw=1.4)
+            ax.axvline(mean, color="#b62c42", ls="--", lw=1.1)
+            ax.text(.97, .94, f"Mean: {mean:.1f}", ha="right", va="top", transform=ax.transAxes, fontsize=14)
+    axes[0].set_ylabel("Density", fontsize=16)
+    fig.supxlabel("Elapsed calendar years to independence", fontsize=14)
     save(fig, output / "figure3.pdf", synthetic)
 
+
+def figure_team_size(mask, year, memberships, onset, time, teams, output, synthetic):
     index, age, team_sum, team_n = teams
-    onset_by_index = np.zeros(authors.height, dtype=np.int16)
+    onset_by_index = np.zeros(len(mask), dtype=np.int16)
     onset_by_index[mask] = onset
-    pre = (onset_by_index[index] > 0) & (age + 1 < onset_by_index[index])
-    total = np.bincount(index[pre], weights=team_sum[pre], minlength=authors.height)[mask]
-    number = np.bincount(index[pre], weights=team_n[pre], minlength=authors.height)[mask]
+    pre = (age + 1 < onset_by_index[index]) & (team_n > 0)
+    total = np.bincount(index[pre], weights=team_sum[pre], minlength=len(mask))[mask]
+    number = np.bincount(index[pre], weights=team_n[pre], minlength=len(mask))[mask]
     team = np.divide(total, number, out=np.full(len(total), np.nan), where=number > 0)
     team_bins = np.digitize(team, [2, 5, 10, 20, 50], right=True)
-    fig, axes = plt.subplots(4, 5, figsize=(12, 8), sharex=True, sharey=True, layout="constrained")
+    fig, axes = plt.subplots(4, 5, figsize=(16.25, 8), sharex=True, sharey=True, layout="constrained")
     for j, cohort in enumerate(PREDICTION_COHORTS):
-        axes[0, j].set_title(str(cohort))
+        axes[0, j].set_title(str(cohort), fontweight="bold")
         for i, domain in enumerate(DOMAINS):
             ax = axes[i, j]
             sub = (year == cohort) & memberships[1 + i] & np.isfinite(team)
-            groups = [onset[sub & (team_bins == k)] for k in range(6)]
+            groups = [time[sub & (team_bins == k)] for k in range(6)]
             present = [k for k, group in enumerate(groups) if len(group)]
-            if present:
-                ax.boxplot([groups[k] for k in present], positions=present, widths=.65,
-                           showfliers=False, manage_ticks=False)
+            samples = [groups[k] for k in present]
+            means = [sample.mean() for sample in samples]
+            intervals = [1.96 * sample.std(ddof=1) / np.sqrt(len(sample)) if len(sample) > 1 else np.nan
+                         for sample in samples]
+            ax.errorbar(present, means, yerr=intervals, color=MAIN_COLORS[domain],
+                        fmt="o-", capsize=2.5, lw=1.2, ms=4)
             if j == 0:
                 ax.set_ylabel(domain)
     for ax in axes[-1]:
-        ax.set_xticks(range(6), ["1–2", "3–5", "6–10", "11–20", "21–50", ">50"], rotation=45)
+        ax.set_xticks(range(6), ["1–2", "3–5", "6–10", "11–20", "21–50", ">50"], rotation=35)
+    axes[0, 0].set(xlim=(-.25, 5.25), ylim=(0, max(40, axes[0, 0].get_ylim()[1])))
     fig.supxlabel("Mean pre-independence team size")
-    fig.supylabel("Time to independence (active years)")
+    fig.supylabel("Elapsed calendar years to independence")
     save(fig, output / "figure4.pdf", synthetic)
 
-    fig, axes = plt.subplots(2, 3, figsize=(11, 5.5), sharex=True, layout="constrained")
-    for row, stats in enumerate(summaries[1:]):
+
+def figure_cohort_trends(filename, summaries, figsize, output, synthetic):
+    prevalence = len(summaries) == 1
+    fig, axes = plt.subplots(len(summaries), 3, figsize=figsize, sharex=True, sharey="row",
+                             layout="constrained", squeeze=False)
+    for row, stats in enumerate(summaries):
         for col, groups in enumerate(GROUPS):
             ax = axes[row, col]
-            draw_lines(ax, stats, groups, bands=row == 0)
-            ax.set_title(chr(97 + 3*row + col), loc="left")
+            draw_lines(ax, stats, groups, scale=100 if prevalence else 1, bands=not prevalence and row == 0,
+                       colors=MAIN_COLORS, linewidth=1.55)
+            ax.set_title(chr(97 + 3*row + col), loc="left", fontweight="bold")
             if row == 0:
-                ax.legend(frameon=False, fontsize=7)
-        axes[row, 0].set_ylabel(["Years to independence", "Sustained fraction"][row])
+                ax.legend()
+        if prevalence:
+            axes[row, 0].set_ylabel("Never independent (%)")
+        else:
+            axes[row, 0].set_ylabel(["Elapsed years to independence", "Proportion sustained"][row])
+    axes[0, 0].set(xlim=(COHORTS[0], COHORTS[-1]), xticks=range(COHORTS[0], COHORTS[-1] + 1, 10))
     fig.supxlabel("Career starting year")
-    save(fig, output / "figure5.pdf", synthetic)
+    save(fig, output / filename, synthetic)
 
 
 def sensitivity(authors, active, calendar, calendar_to_active, output, synthetic, windows=(30, 40)):
@@ -363,7 +403,10 @@ def plot_descriptive(annual, figures, metrics, synthetic, supplementary=True,
         figure_cluster(authors, active, figures, metrics, synthetic)
     else:
         figure_archived_cluster(cluster_prefix, figures, metrics)
-    main_plots(authors, active, teams, figures, metrics, synthetic)
+    with mpl.rc_context({"font.size": 11.5, "axes.titlesize": 12, "axes.labelsize": 11.5,
+                         "xtick.labelsize": 11, "ytick.labelsize": 11, "legend.fontsize": 9,
+                         "legend.frameon": False, "axes.spines.top": False, "axes.spines.right": False}):
+        main_plots(authors, active, calendar_to_active, teams, figures, metrics, synthetic)
     if supplementary:
         output = figures / "supplementary_figures"
         output.mkdir(exist_ok=True)

@@ -7,5 +7,6 @@ pandas==2.3.3
 polars==1.38.1
 pyarrow==21.0.0
 scikit-learn==1.9.1
+scipy==1.18.1; python_version >= "3.12"
 threadpoolctl==3.7.0
 tqdm==4.67.1

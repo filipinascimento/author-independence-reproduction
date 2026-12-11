@@ -8,7 +8,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from independence.brain_scores import synthetic_score
-from independence.descriptive import first_onset
+from independence.descriptive import elapsed_onset, first_onset
 from independence.model_helpers import cross_fit, make_age_risk, select_landmark_authors
 from independence.outcomes import first_sustained_rise
 
@@ -36,6 +36,24 @@ def test_calendar_gap_breaks_a_streak():
     scores = np.array([[.6, np.nan, .6, .7], [.8, .8, np.nan, .9]])
     assert first_onset(scores >= .5, 2, 4).tolist() == [3, 1]
     assert first_onset(scores >= .5, 2, 3).tolist() == [0, 1]
+
+
+def test_main_timing_dates_an_active_year_pair_on_the_elapsed_calendar():
+    scores = np.array([
+        [.2, .6, .5, .3],
+        [.2, .5, .6, .3],
+        [.2, .5, .6, .3],
+        [.5, .5, .2, .3],
+        [.2, .5, .2, .3],
+    ])
+    years = np.array([[0, 5, 7, 8], [0, 30, 32, 33], [0, 31, 32, 33], [0, 1, 2, 3], [0, 1, 2, 3]])
+    calendar_to_active = np.zeros((len(scores), 34), dtype=np.uint8)
+    calendar_to_active[np.arange(len(scores))[:, None], years] = np.arange(1, 5)
+
+    ever, elapsed = elapsed_onset(scores, calendar_to_active)
+
+    assert ever.tolist() == [2, 2, 2, 1, 0]
+    np.testing.assert_array_equal(elapsed, [5, 30, np.nan, 0, np.nan])
 
 
 def test_synthetic_scores_are_finite_and_deterministic():
